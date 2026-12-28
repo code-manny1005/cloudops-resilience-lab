@@ -158,3 +158,7 @@ git push -u origin main
 The URL above assumes you created the repository under that account. If the repository already exists, clone it and integrate the files instead of force-pushing. After pushing, check the **Actions** tab and confirm both the Python matrix and infrastructure lint succeed. The workflow doesn't deploy to AWS and needs no AWS secrets.
 
 Suggested topics: `aws`, `cloud-computing`, `serverless`, `lambda`, `sqs`, `dynamodb`, `cloudformation`, `infrastructure-as-code`, `devops`, `sre`, `python`, `github-actions`.
+
+## Local Demo Results
+
+![CloudOps demo results](docs/screenshots/cloudops-demo.png)
