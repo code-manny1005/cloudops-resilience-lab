@@ -1,0 +1,238 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: CloudOps Resilience Lab - authenticated serverless event pipeline
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures: [arm64]
+    CodeUri: src/
+    MemorySize: 128
+    Timeout: 15
+    Tags:
+      Project: CloudOpsResilienceLab
+
+Resources:
+  ApiLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 7
+
+  IngestLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-ingest
+      RetentionInDays: 7
+  WorkerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-worker
+      RetentionInDays: 7
+  QueryLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-query
+      RetentionInDays: 7
+
+  HealthApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: lab
+      Auth:
+        EnableIamAuthorizer: true
+        DefaultAuthorizer: AWS_IAM
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 10
+        ThrottlingRateLimit: 5
+      AccessLogSettings:
+        DestinationArn: !GetAtt ApiLogs.Arn
+        Format: '{"requestId":"$context.requestId","routeKey":"$context.routeKey","status":"$context.status","latency":"$context.responseLatency"}'
+
+  DeadQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+  EventQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      VisibilityTimeout: 90
+      MessageRetentionPeriod: 345600
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt DeadQueue.Arn
+        maxReceiveCount: 5
+
+  EventTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      AttributeDefinitions:
+        - AttributeName: event_id
+          AttributeType: S
+        - AttributeName: service
+          AttributeType: S
+        - AttributeName: service_time
+          AttributeType: S
+      KeySchema:
+        - AttributeName: event_id
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: service-observed-index
+          KeySchema:
+            - AttributeName: service
+              KeyType: HASH
+            - AttributeName: service_time
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  Ingest:
+    Type: AWS::Serverless::Function
+    DependsOn: IngestLogs
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-ingest
+      Handler: cloudops.handlers.ingest_handler
+      ReservedConcurrentExecutions: 2
+      Environment:
+        Variables:
+          QUEUE_URL: !Ref EventQueue
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: sqs:SendMessage
+              Resource: !GetAtt EventQueue.Arn
+      Events:
+        Post:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HealthApi
+            Path: /events
+            Method: POST
+
+  Worker:
+    Type: AWS::Serverless::Function
+    DependsOn: WorkerLogs
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-worker
+      Handler: cloudops.handlers.worker_handler
+      ReservedConcurrentExecutions: 5
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref EventTable
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - sqs:ReceiveMessage
+                - sqs:DeleteMessage
+                - sqs:GetQueueAttributes
+              Resource: !GetAtt EventQueue.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+                - dynamodb:GetItem
+              Resource: !GetAtt EventTable.Arn
+      Events:
+        Queue:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt EventQueue.Arn
+            BatchSize: 10
+            FunctionResponseTypes: [ReportBatchItemFailures]
+            ScalingConfig:
+              MaximumConcurrency: 5
+
+  Query:
+    Type: AWS::Serverless::Function
+    DependsOn: QueryLogs
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-query
+      Handler: cloudops.handlers.query_handler
+      ReservedConcurrentExecutions: 2
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref EventTable
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:GetItem
+              Resource: !GetAtt EventTable.Arn
+            - Effect: Allow
+              Action: dynamodb:Query
+              Resource: !Sub ${EventTable.Arn}/index/service-observed-index
+      Events:
+        Get:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HealthApi
+            Path: /events/{event_id}
+            Method: GET
+        Recent:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HealthApi
+            Path: /services/{service}/events
+            Method: GET
+
+  DeadLetterAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: A failed event reached the dead-letter queue
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt DeadQueue.QueueName
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+
+  QueueAgeAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Queue processing lag exceeds five minutes
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt EventQueue.QueueName
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 300
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+
+  WorkerErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Lambda invocation-level errors (partial item failures monitored by queue alarms)
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref Worker
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+
+Outputs:
+  ApiUrl:
+    Description: IAM-authenticated HTTPS base URL
+    Value: !Sub https://${HealthApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/lab
+  QueueUrl:
+    Value: !Ref EventQueue
+  DeadQueueUrl:
+    Value: !Ref DeadQueue
+  TableName:
+    Value: !Ref EventTable
+  WorkerName:
+    Value: !Ref Worker

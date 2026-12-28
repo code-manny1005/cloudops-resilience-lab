@@ -1,0 +1,50 @@
+[
+  {
+    "event_id": "00000000-0000-4000-8000-000000000001",
+    "service": "edge-api",
+    "region": "us-east-1",
+    "observed_at": "2026-01-01T12:01:00Z",
+    "status": "healthy",
+    "latency_ms": 80
+  },
+  {
+    "event_id": "00000000-0000-4000-8000-000000000002",
+    "service": "edge-api",
+    "region": "us-east-1",
+    "observed_at": "2026-01-01T12:02:00Z",
+    "status": "degraded",
+    "latency_ms": 1200
+  },
+  {
+    "event_id": "00000000-0000-4000-8000-000000000003",
+    "service": "edge-api",
+    "region": "us-east-1",
+    "observed_at": "2026-01-01T12:03:00Z",
+    "status": "down",
+    "latency_ms": 4000
+  },
+  {
+    "event_id": "00000000-0000-4000-8000-000000000004",
+    "service": "edge-api",
+    "region": "us-east-1",
+    "observed_at": "2026-01-01T12:04:00Z",
+    "status": "healthy",
+    "latency_ms": 450
+  },
+  {
+    "event_id": "00000000-0000-4000-8000-000000000005",
+    "service": "billing-api",
+    "region": "us-east-1",
+    "observed_at": "2026-01-01T12:05:00Z",
+    "status": "healthy",
+    "latency_ms": 90
+  },
+  {
+    "event_id": "00000000-0000-4000-8000-000000000006",
+    "service": "billing-api",
+    "region": "us-east-1",
+    "observed_at": "2026-01-01T12:06:00Z",
+    "status": "degraded",
+    "latency_ms": 700
+  }
+]
